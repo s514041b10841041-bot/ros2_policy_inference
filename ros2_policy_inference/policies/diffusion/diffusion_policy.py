@@ -79,10 +79,15 @@ class DiffusionPolicyModel(PolicyModel):
         self._rtc_schedule = str(rtc.get("schedule", "linear"))
         self.horizon = policy_cfg.horizon
         self.first_action_index = policy_cfg.n_obs_steps - 1  # horizon row of the current step
+        # observation history: inference_node feeds n_obs_steps frames obs_frame_period apart
+        # (seconds; one frame period of the training dataset, None = node's obs_frame_period_sec)
+        self.n_obs_steps = policy_cfg.n_obs_steps
+        self.obs_frame_period = cfg.get("obs_frame_period_sec")
 
         self._log.info(
             f"diffusion loaded from {ckpt_path}: task='{self._task}', state={list(self._state_keys)}, "
-            f"cameras={list(self._cameras)}, n_action_steps={policy_cfg.n_action_steps}"
+            f"cameras={list(self._cameras)}, n_obs_steps={policy_cfg.n_obs_steps}, "
+            f"n_action_steps={policy_cfg.n_action_steps}, obs_frame_period_sec={self.obs_frame_period}"
         )
         if cfg.get("warmup", True):
             self._warmup({k: policy_cfg.input_features[k].shape[1:] for k in self._cameras})
@@ -103,8 +108,19 @@ class DiffusionPolicyModel(PolicyModel):
         action = self._postprocessor(action)
         return action.squeeze(0).float().cpu().numpy()
 
-    def predict_chunk_rtc(self, obs: dict, prefix_norm, frozen: int):
-        """One full-horizon chunk with Real-Time Chunking guidance.
+    def predict_chunk(self, history) -> np.ndarray:
+        """history: n_obs_steps obs dicts, oldest first (inference_node builds them obs_frame_period
+        apart). Returns the n_action_steps actions from the current step on, (n_action_steps,
+        ACTION_DIM) unnormalized: what select_action() would return over one chunk, but from this
+        explicit history instead of its internal observation queue."""
+        model_batch = self._model_batch(history)
+        with torch.inference_mode():
+            norm = self._policy.diffusion.generate_actions(model_batch)
+            actions = self._postprocessor(norm)
+        return actions.squeeze(0).float().cpu().numpy()
+
+    def predict_chunk_rtc(self, history, prefix_norm, frozen: int):
+        """One full-horizon chunk with Real-Time Chunking guidance, from history (as predict_chunk).
 
         prefix_norm: (n, ACTION_DIM) normalized actions of the previous chunk re-indexed to this
         chunk's horizon rows (row 0 = the step before the current one, row first_action_index =
@@ -113,16 +129,8 @@ class DiffusionPolicyModel(PolicyModel):
         Returns (actions (horizon - first_action_index, ACTION_DIM) unnormalized, from the current
         step on; normalized (horizon, ACTION_DIM), to pass back as the next chunk's prefix).
         """
-        frame = {key: encode(obs[source]) for key, (source, encode) in self._cameras.items()}
-        frame[OBS_STATE] = self._build_state(obs)
-        batch = self._preprocessor(prepare_observation_for_inference(frame, self._device, self._task, self._robot_type))
         diffusion = self._policy.diffusion
-        n_obs = diffusion.config.n_obs_steps
-        # same obs history select_action builds after reset(): the current obs repeated n_obs times
-        model_batch = {OBS_STATE: batch[OBS_STATE].unsqueeze(1).repeat(1, n_obs, 1)}
-        if diffusion.config.image_features:
-            images = torch.stack([batch[k] for k in diffusion.config.image_features], dim=-4)
-            model_batch[OBS_IMAGES] = images.unsqueeze(1).repeat(1, n_obs, *([1] * (images.ndim - 1)))
+        model_batch = self._model_batch(history)
         with torch.inference_mode():
             global_cond = diffusion._prepare_global_conditioning(model_batch)
         global_cond = global_cond.clone()  # leave inference mode so autograd can run through the U-Net
@@ -143,6 +151,27 @@ class DiffusionPolicyModel(PolicyModel):
         with torch.inference_mode():
             actions = self._postprocessor(norm[:, self.first_action_index:].clone())
         return actions.squeeze(0).float().cpu().numpy(), norm.squeeze(0).float().cpu().numpy()
+
+    def _model_batch(self, history):
+        """history (n_obs_steps obs dicts, oldest first) -> the batch DiffusionModel expects:
+        state (1, n_obs_steps, state_dim), images (1, n_obs_steps, n_cameras, C, H, W), each frame
+        preprocessed (normalized) on its own, as select_action() queues them."""
+        config = self._policy.diffusion.config
+        if len(history) != config.n_obs_steps:
+            raise ValueError(f"history has {len(history)} frames, the checkpoint takes n_obs_steps={config.n_obs_steps}")
+        states, images = [], []
+        for obs in history:
+            frame = {key: encode(obs[source]) for key, (source, encode) in self._cameras.items()}
+            frame[OBS_STATE] = self._build_state(obs)
+            batch = self._preprocessor(
+                prepare_observation_for_inference(frame, self._device, self._task, self._robot_type))
+            states.append(batch[OBS_STATE])
+            if config.image_features:
+                images.append(torch.stack([batch[k] for k in config.image_features], dim=-4))
+        model_batch = {OBS_STATE: torch.stack(states, dim=1)}
+        if config.image_features:
+            model_batch[OBS_IMAGES] = torch.stack(images, dim=1)
+        return model_batch
 
     def _build_state(self, obs):
         return np.concatenate([np.asarray(obs[k], dtype=np.float32).ravel() for k in self._state_keys])

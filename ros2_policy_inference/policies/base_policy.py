@@ -26,6 +26,10 @@ class PolicyModel(ABC):
     chunk_topic = None
     # Head RGB camera topic this policy needs (obs "head_rgb"); None = no head camera.
     head_rgb_topic = None
+    # Observation history: a policy with n_obs_steps > 1 implements predict_chunk(history) and gets
+    # n_obs_steps frames obs_frame_period seconds apart (None = the node's obs_frame_period_sec).
+    n_obs_steps = 1
+    obs_frame_period = None
 
     def reset(self):
         """Called once when the node starts. Override to reset any internal

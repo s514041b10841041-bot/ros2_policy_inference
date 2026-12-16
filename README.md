@@ -43,6 +43,7 @@ Requires [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-nat
 | `sim_act_jepa_50k` / `_87_5k` / `_125k` | ACT-JEPA on Le-007-turbo (RGB + turbo depth, gripper hidden from the policy), loads |
 | `le008_act` / `le008_diffusion` | ACT / Diffusion Policy on le_008_head (wrist RGB + head RGB + wrist depth, 10 fps), loads |
 | `le008_act_jepa_50k` / `_35k` | ACT-JEPA on le_008_head, same inputs; 35k has the lowest validation loss, loads |
+| `le008_wrist_only` | Diffusion Policy on le_008_head, wrist RGB + wrist depth only (no head camera); weights copied from `delta_robot_friday`, see its `config.yaml` |
 | `omnireset` | rl-template OmniReset student / RL fine-tune, CPU only, own image |
 
 On the real-robot PC (not the sim-only PC), pin DDS to the 10G camera link by creating `docker/.env` (gitignored, repo root):

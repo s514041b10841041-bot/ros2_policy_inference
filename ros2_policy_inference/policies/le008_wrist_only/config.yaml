@@ -1,0 +1,45 @@
+# Diffusion Policy on le_008_head, wrist-only variant (delta_robot_friday baselines/run_le008_wrist_diffusion.sh,
+# job le008_wrist_diffusion), 50k-step checkpoint. Inputs: wrist RGB + wrist depth + 7-D state; the dataset's
+# head RGB and head depth are not used. horizon 16 / n_obs_steps 2 / n_action_steps 8, DDIM 10 steps,
+# random 240x240 crop in training (centre crop at inference, done by the model). Uses the diffusion code
+# (policies/diffusion/diffusion_policy.py).
+# Run with: ./run_docker.sh --policy-name le008_wrist_only
+# Paths are inside the container: checkpoints/ is mounted at /checkpoints. Copy the weights and the
+# dataset's depth settings in first (from the repo root, with delta_robot_friday next to delta_02):
+#   mkdir -p checkpoints/le008_wrist_only
+#   cp -r ../../delta_robot_friday/checkpoints/le008_wrist_only/diffusion/050000/pretrained_model checkpoints/le008_wrist_only/diffusion
+#   cp ../../delta_robot_friday/data/le_008_head/meta/depth_info.json checkpoints/le008_wrist_only/
+#
+# le_008_head is recorded at 10 fps: each action is the motion of one 0.1 s step, so the consumer
+# (delta_extension's DeltaActionPolicy) must execute one action per 0.1 s.
+ckpt_path: "/checkpoints/le008_wrist_only/diffusion"
+task: "pick up the fan by its handle"
+state_keys: [joint_pos, gripper_state]
+
+# IL grasp - overrides request_topic/chunk_topic in config/params.yaml.
+request_topic: "/il/grasp/request"
+chunk_topic: "/il/grasp/action_chunk"
+
+# Which obs each of the checkpoint's image features comes from, and how to encode it.
+# Wrist depth: clipped to 41-1988 mm, grayscale, near = bright, invalid = 0 (depth_info.json, copied
+# from the dataset's meta/). No head camera, so head_rgb_topic is not set.
+cameras:
+  observation.images.wrist:
+    source: rgb
+    encoding: rgb
+  observation.images.depth:
+    source: depth
+    encoding: depth
+    info_path: "/checkpoints/le008_wrist_only/depth_info.json"
+
+# Observation history: the checkpoint takes n_obs_steps = 2 frames, one dataset frame (0.1 s at 10 fps)
+# apart; the node keeps recent messages and feeds the frame from 0.1 s before the current one.
+obs_frame_period_sec: 0.1
+
+# Optional (unset = checkpoint default / auto):
+# device: "cuda"
+# n_action_steps: 8
+# num_inference_steps: 10
+# warmup: true
+# rtc:
+#   enabled: true               # Real-Time Chunking while the sim publishes exec_step (see sim_diffusion_50k)

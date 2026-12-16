@@ -45,6 +45,17 @@ _DEFAULT_PARAMS = dict(
     # Head RGB camera (CompressedImage), obs "head_rgb". "" = not subscribed. A policy whose
     # config.yaml sets head_rgb_topic (e.g. the le008_* policies) overrides this.
     head_rgb_topic="",
+    # Observation history, for policies with n_obs_steps > 1 (Diffusion): the frames fed to the model
+    # are this many seconds apart, i.e. one frame period of the training dataset (le_008_head: 0.1 s at
+    # 10 fps). 0 = repeat the current frame n_obs_steps times (the behaviour before history was kept).
+    # A policy whose config.yaml sets obs_frame_period_sec overrides this.
+    obs_frame_period_sec=0.0,
+    # An earlier frame is used only if a message of every topic arrived within this many seconds of
+    # its target time; otherwise the history is padded with the oldest frame found.
+    obs_frame_tolerance_sec=0.04,
+    # How long every received message is kept for building the history (raised automatically if the
+    # history needs more).
+    obs_buffer_sec=1.0,
 )
 
 
@@ -65,6 +76,9 @@ class InferenceConfig:
     check_obs_sync: bool
     exec_step_topic: str
     head_rgb_topic: str
+    obs_frame_period_sec: float
+    obs_frame_tolerance_sec: float
+    obs_buffer_sec: float
 
 
 class PolicyInferenceNode(Node):
@@ -77,7 +91,15 @@ class PolicyInferenceNode(Node):
         self.policy = policy if policy is not None else create_policy(cfg.policy_name)
         self.policy.reset()
         head_rgb_topic = getattr(self.policy, "head_rgb_topic", None) or cfg.head_rgb_topic
-        self.bridge = RosBridge(self, cfg, head_rgb_topic=head_rgb_topic)
+
+        # Observation history (n_obs_steps > 1): frames obs_period apart, never from before the
+        # current episode (_episode_start: monotonic time of the episode's first request, seq 1).
+        self._n_obs_steps = int(getattr(self.policy, "n_obs_steps", 1) or 1)
+        self._obs_period = float(getattr(self.policy, "obs_frame_period", None) or cfg.obs_frame_period_sec)
+        self._obs_tolerance = float(cfg.obs_frame_tolerance_sec)
+        self._episode_start = None
+        buffer_sec = max(cfg.obs_buffer_sec, (self._n_obs_steps - 1) * self._obs_period + 2 * self._obs_tolerance)
+        self.bridge = RosBridge(self, cfg, head_rgb_topic=head_rgb_topic, buffer_sec=buffer_sec)
         self._sync_check = ObsSyncCheck(self, self.bridge, cfg.joint_state_topic) if cfg.check_obs_sync else None
 
         self._gripper_state = 1.0 if cfg.initial_gripper_open else 0.0
@@ -102,6 +124,11 @@ class PolicyInferenceNode(Node):
         self.get_logger().info(
             f"{self._chunk_size}-action chunks on {chunk_topic}, requested on {request_topic}")
         self.create_timer(1.0, self._on_health_check)
+        if self._n_obs_steps > 1:
+            self.get_logger().info(
+                f"observation history: {self._n_obs_steps} frames "
+                + (f"{self._obs_period * 1e3:.0f} ms apart" if self._obs_period > 0
+                   else "(current frame repeated: no obs_frame_period_sec set)"))
 
     def _load_config(self):
         for name, default in _DEFAULT_PARAMS.items():
@@ -124,6 +151,8 @@ class PolicyInferenceNode(Node):
 
     def _on_request(self, msg):
         self._pending = (int(msg.data), time.monotonic())
+        if self._pending[0] == 1:  # first chunk of a new episode: older frames belong to the last one
+            self._episode_start = self._pending[1]
         if self._sync_check:
             self._sync_check.on_request()
 
@@ -146,18 +175,23 @@ class PolicyInferenceNode(Node):
             self.get_logger().warn(
                 f"chunk {seq}: waiting for the first message on every observation topic", throttle_duration_sec=5.0)
             return
-        obs = self._build_obs(latest)
+        history, history_note = self._obs_history(seq, latest)
+        obs = history[-1]
         if self._sync_check:
             self._sync_check.on_obs(seq, requested_at, obs["joint_pos"])
         if self._rtc_active():
-            self._publish_rtc_chunk(seq, obs)
+            self._publish_rtc_chunk(seq, history, history_note)
             return
         t0 = time.monotonic()
-        self.policy.reset()  # start a fresh chunk from this observation
-        actions = np.stack([
-            np.asarray(self.policy.predict(obs), dtype=np.float64)
-            for _ in range(self._chunk_size)
-        ])
+        if self._n_obs_steps > 1:
+            # the whole chunk from the explicit history; no internal queues to reset
+            actions = np.asarray(self.policy.predict_chunk(history), dtype=np.float64)
+        else:
+            self.policy.reset()  # start a fresh chunk from this observation
+            actions = np.stack([
+                np.asarray(self.policy.predict(obs), dtype=np.float64)
+                for _ in range(self._chunk_size)
+            ])
         if actions.shape[1] != ACTION_DIM:
             raise ValueError(f"policy returned actions of shape {actions.shape[1:]}, expected ({ACTION_DIM},)")
 
@@ -174,11 +208,12 @@ class PolicyInferenceNode(Node):
         self.get_logger().info(
             f"chunk {seq}: {len(actions)} actions in {(time.monotonic() - t0) * 1e3:.0f} ms, "
             f"first {np.array2string(actions[0], precision=4)}, gripper min {actions[:, 6].min():.3f}"
+            + (f", history {history_note}" if history_note else "")
         )
         # close ends this task; next task starts right after, so feed back "open" either way
         self._gripper_state = 1.0
 
-    def _publish_rtc_chunk(self, seq, obs):
+    def _publish_rtc_chunk(self, seq, history, history_note):
         """Full-horizon chunk starting at the sim's current step, guided by the previous chunk."""
         t0 = time.monotonic()
         start = self._exec_step[0]
@@ -191,8 +226,7 @@ class PolicyInferenceNode(Node):
             prefix = self._rtc_prev[1][offset:]
         delay = max(self._rtc_delays) if self._rtc_delays else 0
         frozen = self.policy.first_action_index + delay
-        self.policy.reset()
-        actions, norm = self.policy.predict_chunk_rtc(obs, prefix, frozen)
+        actions, norm = self.policy.predict_chunk_rtc(history, prefix, frozen)
         actions = np.asarray(actions, dtype=np.float64)
         self._rtc_prev = (start, norm)
 
@@ -211,8 +245,44 @@ class PolicyInferenceNode(Node):
             f"chunk {seq} (RTC): {len(actions)} actions from step {start} in {(time.monotonic() - t0) * 1e3:.0f} ms, "
             f"guided by {n_prefix} rows of the previous chunk ({min(frozen, n_prefix)} frozen, est. delay {delay}), "
             f"first {np.array2string(actions[0], precision=4)}, gripper min {actions[:, 6].min():.3f}"
+            + (f", history {history_note}" if history_note else "")
         )
         self._gripper_state = 1.0
+
+    def _obs_history(self, seq, latest):
+        """(frames, note): the policy's n_obs_steps observations, oldest first, the last one built
+        from latest; note says how the history was made (None for single-frame policies).
+
+        Earlier frames are taken obs_period apart from the RGB message of the current one (one
+        training-dataset frame period, not the previous chunk's observation, which is a whole
+        chunk old). Missing ones (first chunk of the episode, no obs_period set, or no message of
+        every topic close enough in time) are padded with the oldest frame found, which is how
+        LeRobot pads the start of an episode in training.
+        """
+        current = self._build_obs(latest)
+        n = self._n_obs_steps
+        if n <= 1:
+            return [current], None
+        if self._obs_period <= 0:
+            return [current] * n, "current frame repeated (no obs_frame_period_sec)"
+        if seq == 1 or self._episode_start is None:
+            return [current] * n, "current frame repeated (first chunk of the episode)"
+        t_now = self.bridge.last_seen["rgb"]
+        frames, ages = [current], []
+        for k in range(1, n):
+            found = self.bridge.get_at(t_now - k * self._obs_period, self._obs_tolerance, self._episode_start)
+            if found is None:
+                break
+            arrival, ros_data = found
+            frames.insert(0, self._build_obs(ros_data))
+            ages.append(t_now - arrival)
+        ages_text = ", ".join(f"{a * 1e3:.0f}" for a in ages)
+        missing = n - len(frames)
+        if missing:
+            frames = [frames[0]] * missing + frames
+            return frames, (f"padded: {missing} of {n - 1} earlier frames not found within "
+                            f"{self._obs_tolerance * 1e3:.0f} ms" + (f" (found {ages_text} ms old)" if ages else ""))
+        return frames, f"earlier frames {ages_text} ms old"
 
     def _build_obs(self, ros_data):
         return {

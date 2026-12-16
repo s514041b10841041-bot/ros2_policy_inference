@@ -33,6 +33,10 @@ cameras:
     encoding: depth
     info_path: "/checkpoints/le008_policies/depth_info.json"
 
+# Observation history: the checkpoint takes n_obs_steps = 2 frames, one dataset frame (0.1 s at 10 fps)
+# apart; the node keeps recent messages and feeds the frame from 0.1 s before the current one.
+obs_frame_period_sec: 0.1
+
 # Optional (unset = checkpoint default / auto):
 # device: "cuda"
 # n_action_steps: 8

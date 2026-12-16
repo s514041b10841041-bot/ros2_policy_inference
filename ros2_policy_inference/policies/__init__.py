@@ -62,6 +62,11 @@ def create_policy(name: str) -> PolicyModel:
             return DiffusionPolicyModel(config_dir=name)
         from .act_jepa.act_jepa_policy import ACTJepaPolicyModel
         return ACTJepaPolicyModel(config_dir=name)
+    if name == "le008_wrist_only":
+        # le_008_head (real robot, 10 fps), wrist-only variant: wrist RGB + wrist depth, no head camera.
+        # Diffusion (n_obs_steps 2, history 0.1 s apart), checkpoint from policies/le008_wrist_only/config.yaml.
+        from .diffusion.diffusion_policy import DiffusionPolicyModel
+        return DiffusionPolicyModel(config_dir=name)
     if name == "omnireset":
         from .omnireset.omnireset_policy import OmniResetPolicyModel
         return OmniResetPolicyModel()
@@ -69,5 +74,5 @@ def create_policy(name: str) -> PolicyModel:
         f"unknown policy_name '{name}' (options: dummy, act, pi, liteflow, groot, diffusion, "
         "sim_diffusion_50k, sim_diffusion_125k, sim_diffusion_ema_50k, sim_diffusion_ema_125k, "
         "sim_diffusion_ema_50k_ema_weights, sim_diffusion_ema_125k_ema_weights, "
-        "sim_diffusion_aug_50k, sim_diffusion_aug_125k, sim_diffusion_ema_aug_50k_ema_weights, sim_diffusion_ema_aug_125k_ema_weights, sim_act_aug_50k, sim_act_aug_125k, sim_act_ema_aug_50k_ema_weights, sim_act_ema_aug_125k_ema_weights, act_jepa, sim_act_jepa_50k, sim_act_jepa_87_5k, sim_act_jepa_125k, le008_act, le008_diffusion, le008_act_jepa_50k, le008_act_jepa_35k, omnireset)"
+        "sim_diffusion_aug_50k, sim_diffusion_aug_125k, sim_diffusion_ema_aug_50k_ema_weights, sim_diffusion_ema_aug_125k_ema_weights, sim_act_aug_50k, sim_act_aug_125k, sim_act_ema_aug_50k_ema_weights, sim_act_ema_aug_125k_ema_weights, act_jepa, sim_act_jepa_50k, sim_act_jepa_87_5k, sim_act_jepa_125k, le008_act, le008_diffusion, le008_act_jepa_50k, le008_act_jepa_35k, le008_wrist_only, omnireset)"
     )
