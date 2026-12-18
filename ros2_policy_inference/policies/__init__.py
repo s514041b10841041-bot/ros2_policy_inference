@@ -67,6 +67,12 @@ def create_policy(name: str) -> PolicyModel:
         # Diffusion (n_obs_steps 2, history 0.1 s apart), checkpoint from policies/le008_wrist_only/config.yaml.
         from .diffusion.diffusion_policy import DiffusionPolicyModel
         return DiffusionPolicyModel(config_dir=name)
+    if name == "le008_airoa0_a":
+        # pi05 + LoRA from AIRoA-0 in AIRoA-0's own action/state layout (le_008, wrist RGB only, 10 fps), AIRoA-0
+        # state (gripper opening only). The checkpoint predicts tool-frame chunks; pi_airoa converts them to the
+        # usual world-frame per-step deltas. Config: policies/le008_airoa0_a/config.yaml.
+        from .pi_airoa.pi_airoa_policy import AiroaPIPolicyModel
+        return AiroaPIPolicyModel(config_dir=name)
     if name == "omnireset":
         from .omnireset.omnireset_policy import OmniResetPolicyModel
         return OmniResetPolicyModel()
@@ -74,5 +80,5 @@ def create_policy(name: str) -> PolicyModel:
         f"unknown policy_name '{name}' (options: dummy, act, pi, liteflow, groot, diffusion, "
         "sim_diffusion_50k, sim_diffusion_125k, sim_diffusion_ema_50k, sim_diffusion_ema_125k, "
         "sim_diffusion_ema_50k_ema_weights, sim_diffusion_ema_125k_ema_weights, "
-        "sim_diffusion_aug_50k, sim_diffusion_aug_125k, sim_diffusion_ema_aug_50k_ema_weights, sim_diffusion_ema_aug_125k_ema_weights, sim_act_aug_50k, sim_act_aug_125k, sim_act_ema_aug_50k_ema_weights, sim_act_ema_aug_125k_ema_weights, act_jepa, sim_act_jepa_50k, sim_act_jepa_87_5k, sim_act_jepa_125k, le008_act, le008_diffusion, le008_act_jepa_50k, le008_act_jepa_35k, le008_wrist_only, omnireset)"
+        "sim_diffusion_aug_50k, sim_diffusion_aug_125k, sim_diffusion_ema_aug_50k_ema_weights, sim_diffusion_ema_aug_125k_ema_weights, sim_act_aug_50k, sim_act_aug_125k, sim_act_ema_aug_50k_ema_weights, sim_act_ema_aug_125k_ema_weights, act_jepa, sim_act_jepa_50k, sim_act_jepa_87_5k, sim_act_jepa_125k, le008_act, le008_diffusion, le008_act_jepa_50k, le008_act_jepa_35k, le008_wrist_only, le008_airoa0_a, omnireset)"
     )

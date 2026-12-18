@@ -42,8 +42,12 @@ _FORK_FEATURE_FLAGS = ("use_visual_memory", "use_proprioceptive_memory")
 
 
 class PIPolicyModel(PolicyModel):
-    def __init__(self):
-        with open(_CONFIG_PATH) as f:
+    # Subclasses with another action/state layout override these (see policies/pi_airoa/).
+    checkpoint_action_dim = ACTION_DIM
+    state_segments = _STATE_SEGMENTS
+
+    def __init__(self, config_path=None):
+        with open(config_path or _CONFIG_PATH) as f:
             cfg = yaml.safe_load(f) or {}
         self._log = get_logger("pi_policy")
         self.request_topic = cfg.get("request_topic")
@@ -66,7 +70,7 @@ class PIPolicyModel(PolicyModel):
 
         state_dim = policy_cfg.input_features[OBS_STATE].shape[0]
         self._state_keys = cfg["state_keys"]
-        assert sum(_STATE_SEGMENTS[k] for k in self._state_keys) == state_dim, "state_keys don't match checkpoint"
+        assert sum(self.state_segments[k] for k in self._state_keys) == state_dim, "state_keys don't match checkpoint"
 
         self._policy = self._load_policy(ckpt_path, policy_cfg)
         self._policy.to(self._device).eval()
@@ -97,7 +101,7 @@ class PIPolicyModel(PolicyModel):
         if not self._chunk:
             frame = {key: encode(obs[source]) for key, (source, encode) in self._cameras.items()}
             frame[OBS_STATE] = self._build_state(obs)
-            self._chunk.extend(self._infer_chunk(frame))
+            self._chunk.extend(self._chunk_to_actions(self._infer_chunk(frame), obs))
         return self._chunk.popleft()
 
     def _load_config(self, ckpt_path, cfg):
@@ -122,7 +126,7 @@ class PIPolicyModel(PolicyModel):
             policy_cfg.n_action_steps = cfg["n_action_steps"]
         if cfg.get("num_inference_steps"):
             policy_cfg.num_inference_steps = cfg["num_inference_steps"]
-        assert policy_cfg.output_features[ACTION].shape[0] == ACTION_DIM, "checkpoint action dim mismatch"
+        assert policy_cfg.output_features[ACTION].shape[0] == self.checkpoint_action_dim, "checkpoint action dim mismatch"
         return policy_cfg
 
     def _load_policy(self, ckpt_path, policy_cfg):        
@@ -157,13 +161,18 @@ class PIPolicyModel(PolicyModel):
             torch.cuda.empty_cache()  # hand the freed blocks back so other processes can use them
         self._log.info(f"dropped unused lm_heads: {freed / 2**20:.0f} MiB")
 
+    def _chunk_to_actions(self, chunk, obs):
+        """Model output chunk -> (n, ACTION_DIM) actions for the node. Identity here (the checkpoint already predicts
+        world-frame deltas); policies/pi_airoa converts AIRoA-0 tool-frame chunks."""
+        return chunk
+
     def _build_state(self, obs):
         return np.concatenate([np.asarray(obs[k], dtype=np.float32).ravel() for k in self._state_keys])
 
     def _warmup(self, shapes):
         """shapes: image feature -> (H, W). Both encodings produce (H, W, 3) uint8."""
         frame = {key: np.zeros((*hw, 3), np.uint8) for key, hw in shapes.items()}
-        frame[OBS_STATE] = np.zeros(sum(_STATE_SEGMENTS[k] for k in self._state_keys), np.float32)
+        frame[OBS_STATE] = np.zeros(sum(self.state_segments[k] for k in self._state_keys), np.float32)
         self._infer_chunk(frame)
         self.reset()
 

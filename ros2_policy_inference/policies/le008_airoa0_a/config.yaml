@@ -1,0 +1,26 @@
+# pi05 + LoRA from AIRoA-0, trained in AIRoA-0's action/state layout on le_008 (wrist RGB only, 10 fps), with the
+# AIRoA-0 11-D state (only the gripper opening). Run by policies/pi_airoa (tool-frame chunk -> world deltas).
+# Training: delta_robot_friday/baselines/airoa0/run_le008_airoa0_layout.sh, 30k steps.
+# Checkpoint folder made by delta_robot_friday/baselines/airoa0/export_airoa0_for_ros.py; paths are inside the
+# container (checkpoints/ is mounted at /checkpoints).
+ckpt_path: "/checkpoints/le008_airoa0_a/adapter"
+task: "pick up the fan by its handle"
+state_keys: [airoa_state]
+
+# IL grasp — overrides request_topic/chunk_topic in config/params.yaml.
+request_topic: "/il/grasp/request"
+chunk_topic: "/il/grasp/action_chunk"
+
+cameras:
+  observation.images.wrist:
+    source: rgb
+    encoding: rgb
+
+# n_action_steps 5 at 10 fps = 0.5 s open-loop, as trained; delta_extension's action_rate_hz must be 10.
+n_action_steps: 5
+
+# ONE flow-matching step, not pi05's default 10: on these checkpoints more steps are worse (offline, held-out le008:
+# first-row error 0.03 at 1 step vs 0.39 at 10, normalized). The fine-tuned AIRoA-0 action expert is accurate from
+# pure noise but drifts at low noise levels (AIRoA-0 itself samples in few steps). Also ~10x faster per chunk.
+# See delta_robot_friday/baselines/airoa0/eval_le008_airoa0_offline.py.
+num_inference_steps: 1
